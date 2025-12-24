@@ -59,7 +59,19 @@ public class UserServlet extends HttpServlet {
 
         String pathInfo = req.getPathInfo();
         if ("/update".equals(pathInfo)) {
-            Map<String, String> body = mapper.readValue(req.getInputStream(), Map.class);
+            // Read input stream once
+            String jsonBody = new String(req.getInputStream().readAllBytes(), java.nio.charset.StandardCharsets.UTF_8);
+            System.out.println("Received Update Profile JSON: " + jsonBody);
+
+            Map<String, String> body;
+            try {
+                body = mapper.readValue(jsonBody, Map.class);
+            } catch (Exception e) {
+                e.printStackTrace();
+                ResponseUtil.writeJson(resp, ApiResponse.error(400, "Invalid JSON format"));
+                return;
+            }
+
             String nickname = body.get("nickname");
             String gender = body.get("gender");
             String avatarUrl = body.get("avatarUrl");
@@ -67,6 +79,8 @@ public class UserServlet extends HttpServlet {
             if (nickname != null) currentUser.setNickname(nickname);
             if (gender != null) currentUser.setGender(gender);
             if (avatarUrl != null) currentUser.setAvatarUrl(avatarUrl);
+
+            System.out.println("Updating user " + currentUser.getId() + " to: " + currentUser.getNickname() + ", " + currentUser.getGender());
 
             if (userDAO.updateUser(currentUser)) {
                 // Update session

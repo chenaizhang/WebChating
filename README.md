@@ -142,6 +142,9 @@ WebChating/
 **Q: 为什么前端显示 "Network Error" 或接口请求失败？**
 A: 请检查后端 Docker 容器是否正常运行 (`docker-compose ps`)。确保前端 `vite.config.ts` 中的代理配置正确指向了 `http://localhost:8080`。
 
+**Q: 修改个人资料失败？**
+A: 请确保昵称不超过 50 个字符。头像链接长度限制已解除（支持超长 URL）。
+
 **Q: 创建群组失败，提示 "Group must have at least 3 members"？**
 A: 创建群组时，您必须在 "Invite Friends" 下拉框中至少勾选 2 位好友。
 

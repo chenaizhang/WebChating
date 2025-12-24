@@ -64,15 +64,27 @@ export function Chat() {
   const [selectedGroupMembers, setSelectedGroupMembers] = useState<string[]>([]);
 
   const scrollViewport = useRef<HTMLDivElement>(null);
+  // Ref to hold the current active socket to avoid double connections in Strict Mode
+  const wsRef = useRef<WebSocket | null>(null);
 
   useEffect(() => {
     fetchFriends();
     fetchGroups();
     fetchRequests();
-    connectWebSocket();
+    
+    // Connect WebSocket
+    const ws = connectWebSocket();
 
     return () => {
-      if (socket) socket.close();
+      // Cleanup function
+      if (ws) {
+          console.log("Closing WebSocket connection");
+          ws.close();
+      }
+      if (wsRef.current) {
+          wsRef.current.close();
+          wsRef.current = null;
+      }
     };
   }, []);
 
@@ -138,7 +150,13 @@ export function Chat() {
   };
 
   const connectWebSocket = () => {
+    // If we already have an active connection, don't create another one
+    if (wsRef.current && wsRef.current.readyState === WebSocket.OPEN) {
+        return wsRef.current;
+    }
+
     const ws = new WebSocket('ws://' + window.location.host + '/ws');
+    wsRef.current = ws;
     
     ws.onopen = () => {
       console.log('Connected to WebSocket');
@@ -147,15 +165,6 @@ export function Chat() {
     ws.onmessage = (event) => {
       const data = JSON.parse(event.data);
       if (data.type === 'FRIEND_REQUEST') {
-          // Handle friend request notification
-          const newRequest: FriendRequest = {
-              id: Date.now(), // Temporary ID until fetched from DB, or we can fetch requests immediately
-              senderId: data.senderId,
-              senderUsername: '', // Not sent in notification, maybe not needed for basic display or fetch
-              senderNickname: data.senderNickname,
-              createdAt: new Date(data.timestamp).toISOString()
-          };
-          
           fetchRequests();
       } else if (data.senderId) {
         // Received a message
@@ -166,7 +175,10 @@ export function Chat() {
             key = `GROUP_${data.groupId}`;
         } else {
             // Private chat: if I am sender, key is receiver. If I am receiver, key is sender.
-            const otherId = data.senderId === user?.id ? data.receiverId : data.senderId;
+            // CAUTION: This logic assumes 'user' is stable or we don't care if it's stale.
+            // Ideally use user.id from a ref if user changes.
+            const userId = useAuthStore.getState().user?.id;
+            const otherId = data.senderId === userId ? data.receiverId : data.senderId;
             key = `PRIVATE_${otherId}`;
         }
 
@@ -182,12 +194,19 @@ export function Chat() {
         
         setMessages((prev) => {
           const list = prev[key] || [];
+          // Avoid duplicates if message with same timestamp/content comes (though timestamp differs)
+          // Simple dedup based on index or content+timestamp could be added if needed
           return { ...prev, [key]: [...list, msg] };
         });
       }
     };
 
+    ws.onclose = () => {
+       console.log("WebSocket disconnected");
+    };
+
     setSocket(ws);
+    return ws;
   };
 
   const sendMessage = () => {

@@ -13,11 +13,14 @@ import jakarta.websocket.server.ServerEndpoint;
 
 import java.io.IOException;
 import java.util.Map;
+import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
+import java.util.Collections;
 
 @ServerEndpoint(value = "/ws", configurator = HttpSessionConfigurator.class)
 public class ChatEndpoint {
-    private static final Map<Integer, Session> userSessions = new ConcurrentHashMap<>();
+    // Map<UserId, Set<Session>> to support multiple sessions per user
+    private static final Map<Integer, Set<Session>> userSessions = new ConcurrentHashMap<>();
     private static final ObjectMapper mapper = new ObjectMapper();
     private final MessageDAO messageDAO = new MessageDAO();
     private final ConversationDAO conversationDAO = new ConversationDAO();
@@ -29,8 +32,8 @@ public class ChatEndpoint {
         if (httpSession != null) {
             this.currentUser = (User) httpSession.getAttribute("user");
             if (this.currentUser != null) {
-                userSessions.put(this.currentUser.getId(), session);
-                System.out.println("User connected: " + this.currentUser.getUsername());
+                userSessions.computeIfAbsent(this.currentUser.getId(), k -> ConcurrentHashMap.newKeySet()).add(session);
+                System.out.println("User connected: " + this.currentUser.getUsername() + ", Session: " + session.getId());
             } else {
                 try {
                     session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "Unauthorized"));
@@ -39,8 +42,6 @@ public class ChatEndpoint {
                 }
             }
         } else {
-             // Try to see if we can get user from query param if session is missing (fallback)
-             // But for now, require session.
              try {
                  session.close(new CloseReason(CloseReason.CloseCodes.VIOLATED_POLICY, "No HTTP Session"));
              } catch (IOException e) {
@@ -91,13 +92,21 @@ public class ChatEndpoint {
                             // but usually good to confirm. Here we skip sender to avoid dup if frontend is optimistic.
                             if (memberId.equals(currentUser.getId())) continue;
 
-                            Session memberSession = userSessions.get(memberId);
-                            if (memberSession != null && memberSession.isOpen()) {
-                                // Important: msgMap contains "groupId" so frontend knows where to route it
-                                System.out.println("Sending group msg to user: " + memberId);
-                                memberSession.getBasicRemote().sendText(mapper.writeValueAsString(msgMap));
+                            Set<Session> sessions = userSessions.getOrDefault(memberId, Collections.emptySet());
+                            // Debugging: print status for every member
+                            System.out.println("Checking user " + memberId + ": sessions count=" + sessions.size());
+                            
+                            if (!sessions.isEmpty()) {
+                                for (Session s : sessions) {
+                                    if (s.isOpen()) {
+                                        s.getBasicRemote().sendText(mapper.writeValueAsString(msgMap));
+                                        System.out.println("Sent group msg to user " + memberId + " on session " + s.getId());
+                                    } else {
+                                        System.out.println("Session " + s.getId() + " for user " + memberId + " is closed");
+                                    }
+                                }
                             } else {
-                                System.out.println("User " + memberId + " is offline or session closed");
+                                System.out.println("User " + memberId + " is offline (no sessions)");
                             }
                         }
                     }
@@ -115,11 +124,19 @@ public class ChatEndpoint {
                             message.setContent(content);
                             message.setFileUrl(null);
                             messageDAO.saveMessage(message);
+                        } else {
+                            System.out.println("Failed to create/get private conversation for users: " + currentUser.getId() + ", " + receiverId);
                         }
 
-                        Session receiverSession = userSessions.get(receiverId);
-                        if (receiverSession != null && receiverSession.isOpen()) {
-                            receiverSession.getBasicRemote().sendText(mapper.writeValueAsString(msgMap));
+                        Set<Session> sessions = userSessions.getOrDefault(receiverId, Collections.emptySet());
+                        if (!sessions.isEmpty()) {
+                            for (Session s : sessions) {
+                                if (s.isOpen()) {
+                                    s.getBasicRemote().sendText(mapper.writeValueAsString(msgMap));
+                                }
+                            }
+                        } else {
+                            System.out.println("User " + receiverId + " is offline or session closed");
                         }
                     }
                 }
@@ -132,22 +149,43 @@ public class ChatEndpoint {
     @OnClose
     public void onClose(Session session) {
         if (currentUser != null) {
-            userSessions.remove(currentUser.getId());
-            System.out.println("User disconnected: " + currentUser.getUsername());
+            Set<Session> sessions = userSessions.get(currentUser.getId());
+            if (sessions != null) {
+                sessions.remove(session);
+                if (sessions.isEmpty()) {
+                    userSessions.remove(currentUser.getId());
+                }
+            }
+            System.out.println("User disconnected: " + currentUser.getUsername() + ", Session: " + session.getId());
         }
     }
 
     @OnError
     public void onError(Session session, Throwable throwable) {
+        // Handle error and remove session if needed
+        if (currentUser != null) {
+            Set<Session> sessions = userSessions.get(currentUser.getId());
+            if (sessions != null) {
+                sessions.remove(session);
+                if (sessions.isEmpty()) {
+                    userSessions.remove(currentUser.getId());
+                }
+            }
+        }
         throwable.printStackTrace();
     }
     
     // Method to send notification from other parts of the app (e.g. Servlet)
     public static void sendNotification(int receiverId, Map<String, Object> payload) {
-        Session session = userSessions.get(receiverId);
-        if (session != null && session.isOpen()) {
+        Set<Session> sessions = userSessions.getOrDefault(receiverId, Collections.emptySet());
+        if (!sessions.isEmpty()) {
             try {
-                session.getBasicRemote().sendText(mapper.writeValueAsString(payload));
+                String json = mapper.writeValueAsString(payload);
+                for (Session s : sessions) {
+                    if (s.isOpen()) {
+                         s.getBasicRemote().sendText(json);
+                    }
+                }
             } catch (IOException e) {
                 e.printStackTrace();
             }
